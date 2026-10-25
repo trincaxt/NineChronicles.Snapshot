@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
@@ -17,7 +18,7 @@ namespace NineChronicles.Snapshot.GcPipeline
     //   - Memória: 32 bytes vs ~180 bytes (string overhead + 64 chars)
     //   - Zero alocação: criada inline na stack
     // ─────────────────────────────────────────────────────────────────────────
-    internal readonly struct Hash32 : IEquatable<Hash32>
+    public readonly struct Hash32 : IEquatable<Hash32>
     {
         private readonly long A, B, C, D; // 4 × 8 = 32 bytes
 
@@ -28,6 +29,25 @@ namespace NineChronicles.Snapshot.GcPipeline
             B = BitConverter.ToInt64(bytes, offset + 8);
             C = BitConverter.ToInt64(bytes, offset + 16);
             D = BitConverter.ToInt64(bytes, offset + 24);
+        }
+
+        /// <summary>Sem alocação: lê direto de um span (ex.: mmap do export).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Hash32(ReadOnlySpan<byte> bytes)
+        {
+            A = BinaryPrimitives.ReadInt64LittleEndian(bytes);
+            B = BinaryPrimitives.ReadInt64LittleEndian(bytes.Slice(8));
+            C = BinaryPrimitives.ReadInt64LittleEndian(bytes.Slice(16));
+            D = BinaryPrimitives.ReadInt64LittleEndian(bytes.Slice(24));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void CopyTo(Span<byte> dest)
+        {
+            BinaryPrimitives.WriteInt64LittleEndian(dest, A);
+            BinaryPrimitives.WriteInt64LittleEndian(dest.Slice(8), B);
+            BinaryPrimitives.WriteInt64LittleEndian(dest.Slice(16), C);
+            BinaryPrimitives.WriteInt64LittleEndian(dest.Slice(24), D);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -42,10 +62,7 @@ namespace NineChronicles.Snapshot.GcPipeline
         public byte[] ToBytes()
         {
             var b = new byte[32];
-            Buffer.BlockCopy(BitConverter.GetBytes(A), 0, b, 0,  8);
-            Buffer.BlockCopy(BitConverter.GetBytes(B), 0, b, 8,  8);
-            Buffer.BlockCopy(BitConverter.GetBytes(C), 0, b, 16, 8);
-            Buffer.BlockCopy(BitConverter.GetBytes(D), 0, b, 24, 8);
+            CopyTo(b);
             return b;
         }
     }

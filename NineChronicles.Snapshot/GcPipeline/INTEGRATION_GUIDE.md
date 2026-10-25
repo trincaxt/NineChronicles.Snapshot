@@ -17,7 +17,8 @@ cp /home/vrunnx/teste/nc-snapshot/GcPipeline/*.cs GcPipeline/
 Files to copy:
 - `GcPipeline/GcPipeline.cs` (orchestrator)
 - `GcPipeline/GcExporter.cs` (phase 1)
-- `GcPipeline/GcBfsFilter.cs` (phase 2)
+- `GcPipeline/GcIndex.cs` (phase 2: índice + bitset + BFS indexado)
+- `GcPipeline/GcBfsFilter.cs` (BFS fixpoint antigo)
 - `GcPipeline/GcWriter.cs` (phase 3)
 - `GcPipeline/GcResult.cs` (data structures)
 
@@ -30,6 +31,7 @@ Open `NineChronicles.Snapshot.csproj` and ensure the new files are included:
   <Compile Include="Program.cs" />
   <Compile Include="GcPipeline\GcPipeline.cs" />
   <Compile Include="GcPipeline\GcExporter.cs" />
+  <Compile Include="GcPipeline\GcIndex.cs" />
   <Compile Include="GcPipeline\GcBfsFilter.cs" />
   <Compile Include="GcPipeline\GcWriter.cs" />
   <Compile Include="GcPipeline\GcResult.cs" />

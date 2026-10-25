@@ -809,21 +809,33 @@ namespace NineChronicles.Snapshot
 
         private int GetMetaDataEpoch(string outputDirectory, string epochType)
         {
-            try
+            // Primeira rodada num output-directory limpo não tem metadata anterior:
+            // o epoch simplesmente começa em 0. Isso não é erro.
+            string previousMetadata = Directory.GetFiles(outputDirectory)
+                .Where(x => Path.GetExtension(x) == ".json")
+                .OrderByDescending(x => File.GetLastWriteTime(x))
+                .FirstOrDefault();
+
+            if (previousMetadata is null)
             {
-                string previousMetadata = Directory.GetFiles(outputDirectory)
-                    .Where(x => Path.GetExtension(x) == ".json")
-                    .OrderByDescending(x => File.GetLastWriteTime(x))
-                    .First();
-                var jsonObject = JObject.Parse(File.ReadAllText(previousMetadata));
-                return (int)jsonObject[epochType];
-            }
-            catch (InvalidOperationException ex)
-            {
-                _logger.Error(ex.Message);
-                _logger.Error(ex.StackTrace);
+                _logger.Debug(
+                    "No previous metadata in {Dir} — {EpochType} starts at 0.",
+                    outputDirectory,
+                    epochType);
                 return 0;
             }
+
+            var epoch = JObject.Parse(File.ReadAllText(previousMetadata))[epochType];
+            if (epoch is null)
+            {
+                _logger.Warning(
+                    "Metadata {File} has no {EpochType} — assuming 0.",
+                    Path.GetFileName(previousMetadata),
+                    epochType);
+                return 0;
+            }
+
+            return (int)epoch;
         }
 
         private void ArchiveDirectory(
@@ -1179,7 +1191,7 @@ namespace NineChronicles.Snapshot
         {
             IntPtr options = IntPtr.Zero;
             IntPtr db = IntPtr.Zero;
-            string? secondaryPath = null;
+            string secondaryPath = null;
 
             try
             {
@@ -1300,8 +1312,11 @@ namespace NineChronicles.Snapshot
 
         public class NCActionLoader : IActionLoader
         {
-            private readonly IActionLoader _actionLoader;
-            public IAction LoadAction(long index, IValue value) => _actionLoader.LoadAction(index, value);
+            // Este tool nunca avalia ações: o ActionEvaluator só é construído para
+            // navegar na cadeia. Falha alto em vez de estourar NullReferenceException.
+            public IAction LoadAction(long index, IValue value) =>
+                throw new NotSupportedException(
+                    "Snapshot tool does not evaluate actions; NCActionLoader is a placeholder for ActionEvaluator.");
         }
     }
 }

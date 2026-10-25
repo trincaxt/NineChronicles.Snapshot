@@ -25,36 +25,43 @@ This GC (Garbage Collection) Pipeline replaces the slow `CopyStates()` method wi
    │ Phase 1  │      │ Phase 2  │      │ Phase 3  │
    │  Export  │  →   │   BFS    │  →   │  Write   │
    └──────────┘      └──────────┘      └──────────┘
-   GcExporter.cs   GcBfsFilter.cs    GcWriter.cs
-   (~43 min)       (~2 hours)         (~37 min)
-   181 GB temp     2 GB keys file     20 GB final
+   GcExporter.cs   GcIndex.cs        GcWriter.cs
+   (~43 min)       (BFS indexado)     (~37 min)
+   181 GB + 8 GB   12 MB bitset       20 GB final
 ```
 
 ### Phase 1: Export (GcExporter.cs)
 - Exports all KV pairs from states/ RocksDB to binary file
 - Format: `[key:32b][val_len:4b][val:Nb]` repeated
+- Também grava o índice `states_export.idx` (40 B por nó: `[key:32b][offset:8b]`), em paralelo
 - Time: ~43 min
-- Output: ~181 GB temp file
+- Output: ~181 GB temp file + ~8 GB de índice (201M nós)
 
-### Phase 2: BFS (GcBfsFilter.cs)
-- Loads export file into memory (key → value mapping)
-- Runs BFS level-by-level from state root hashes
-- Identifies all reachable (live) nodes
-- Time: ~2 hours
-- Output: ~2 GB file with live keys (32 bytes each)
+### Phase 2: BFS indexado (GcIndex.cs)
+- Como o RocksDB entrega as chaves em ordem crescente, o ordinal (posição no export) é a
+  própria ordem por hash — dá lookup hash→offset sem hashmaps
+- BFS por nível: ordena a fronteira por ordinal (= por offset), lê só esses registros do
+  export em paralelo e marca os filhos num bitset atômico
+- Leitura por `pread` (`ExportCursor`, janela de 8 KB por thread), **não** mmap: mapear 66 GB
+  faz o kernel contar as páginas no RSS do processo (~24 GB num host de 29 GB), que entra em
+  reclaim/swap e derruba de 260 mil para 15 mil nós/s. Com `pread` o pico fica em ~3,8 GB e o
+  tempo total é o mesmo (medido no states real: 455 s nos dois, bitset idêntico)
+- Output: ~12 MB de bitset por 100M nós (contra ~18 GB de `HashSet<string>` com hex)
 
 ### Phase 3: Write (GcWriter.cs)
-- Copies source states/ to destination (preserves format)
-- Deletes garbage keys in-place
-- Compacts database to reclaim space
+- Varre o export uma vez (sequencial, também por `pread`, sem mmap) e escreve no DB destino
+  só os registros marcados no bitset
+- Sem cópia do states/ e sem `HashSet<string>` de 66M hashes hex
+- Compacta uma vez no final e confere com o Libplanet (abre o DB e conta as chaves)
 - Time: ~37 min
 - Output: ~20-25 GB pruned states/
 
 ## 📁 Files
 
 - **GcPipeline.cs** - Main orchestrator, coordinates all 3 phases
-- **GcExporter.cs** - Phase 1: Export all KV pairs
-- **GcBfsFilter.cs** - Phase 2: BFS to find live nodes (100% C#)
+- **GcExporter.cs** - Phase 1: Export all KV pairs + índice hash→offset
+- **GcIndex.cs** - Phase 2: índice hash→offset, bitset de vivos e BFS indexado
+- **GcBfsFilter.cs** - BFS fixpoint antigo (multi-passe), mantido para comparação
 - **GcWriter.cs** - Phase 3: Write only live nodes
 - **GcResult.cs** - Data structures for results
 - **INTEGRATION_GUIDE.md** - Step-by-step integration instructions
@@ -170,7 +177,7 @@ Total: **~20 GB RAM recommended**
 - Trade-off: 2-3x slower but uses only ~2-3 GB RAM
 
 **Faster BFS (more CPU)**:
-- Add parallel processing in GcBfsFilter.cs
+- Add parallel processing in GcIndex.cs
 - Trade-off: Higher CPU usage
 
 ## 🐛 Troubleshooting

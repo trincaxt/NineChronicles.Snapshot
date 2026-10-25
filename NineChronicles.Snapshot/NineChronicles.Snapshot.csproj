@@ -5,6 +5,8 @@
     <TargetFramework>net8.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <LibplanetVersion>5.5.2</LibplanetVersion>
+    <!-- GcIndex/GcWriter usam mmap com ponteiros (zero cópia no export) -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

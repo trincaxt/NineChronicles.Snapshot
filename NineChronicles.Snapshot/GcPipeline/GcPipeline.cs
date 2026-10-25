@@ -10,9 +10,9 @@ namespace NineChronicles.Snapshot.GcPipeline
     /// <summary>
     /// GC Pipeline orchestrator: Coordinates the 3-phase garbage collection process.
     /// 
-    /// Phase 1: Export all KV pairs from states/ to binary file (~43 min, 180 GB temp)
-    /// Phase 2: BFS to find live nodes (~2h, 2 GB live keys file)
-    /// Phase 3: Write only live nodes to new states/ (~37 min, 20-25 GB final)
+    /// Phase 1: Export all KV pairs from states/ to binary file + índice (~43 min, 180 GB temp)
+    /// Phase 2: BFS indexado por nível → bitset de vivos (~12 MB por 100M nós)
+    /// Phase 3: Write only live nodes to new states/ (20-25 GB final)
     /// 
     /// Total: ~4-4.5 hours vs 20 hours CopyStates = 5x speedup!
     /// Bonus: 67% garbage removed (201M → 66M nodes)
@@ -69,7 +69,8 @@ namespace NineChronicles.Snapshot.GcPipeline
                 _logger.Information("   TempDir: {TempDir}", tempDir);
                 
                 var exportFile = Path.Combine(tempDir, "states_export.bin");
-                var liveKeysFile = Path.Combine(tempDir, "live_keys.bin");
+                var indexFile = GcIndexPaths.IndexPathFor(exportFile);
+                var liveBitsFile = Path.Combine(tempDir, "live_bits.bin");
                 
                 try
                 {
@@ -89,16 +90,17 @@ namespace NineChronicles.Snapshot.GcPipeline
                         result.Phase1Minutes, exportResult.TotalEntries, exportResult.FileSizeGB);
                     
                     // ═══════════════════════════════════════════════════
-                    // PHASE 2: C# BFS (GcBfsFilter)
+                    // PHASE 2: BFS indexado por nível (GcIndexedFilter)
                     // ═══════════════════════════════════════════════════
-                    _logger.Information("🌳 GC Phase 2: Running BFS to find live nodes...");
+                    _logger.Information("🌳 GC Phase 2: Running indexed BFS to find live nodes...");
                     var phase2Start = DateTimeOffset.Now;
-                    
-                    var bfsFilter = new GcBfsFilter(_logger);
-                    var bfsResult = bfsFilter.RunBfs(
+
+                    var bfsResult = GcIndexedFilter.RunBfsIndexed(
                         exportFile,
+                        indexFile,
                         stateRootHashes,
-                        liveKeysFile);
+                        liveBitsFile,
+                        _logger);
                     
                     result.Phase2Minutes = (DateTimeOffset.Now - phase2Start).TotalMinutes;
                     result.LiveNodes = bfsResult.LiveNodes;
@@ -114,9 +116,9 @@ namespace NineChronicles.Snapshot.GcPipeline
                     
                     var writer = new GcWriter(_logger);
                     var writeResult = writer.WritePrunedStates(
-                        sourceStatesPath,
+                        exportFile,
                         destStatesPath,
-                        liveKeysFile);
+                        liveBitsFile);
                     
                     result.Phase3Minutes = (DateTimeOffset.Now - phase3Start).TotalMinutes;
                     result.DeletedNodes = result.TotalNodes - result.LiveNodes;

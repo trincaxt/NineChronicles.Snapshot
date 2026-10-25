@@ -8,6 +8,10 @@ namespace NineChronicles.Snapshot.GcPipeline
     /// <summary>
     /// Phase 1: Export all KV pairs from states/ RocksDB to binary file.
     /// Format: [key:32b][val_len:4b little-endian][val:Nb] repeated
+    ///
+    /// Junto com o export grava o índice hash→offset (states_export.idx), usado pelo
+    /// BFS indexado. O RocksDB entrega as chaves em ordem crescente, então
+    /// ordinal (posição no export) == posição no índice == ordem por hash.
     /// </summary>
     public class GcExporter
     {
@@ -38,6 +42,11 @@ namespace NineChronicles.Snapshot.GcPipeline
             );
             using var writer = new BinaryWriter(outputStream);
 
+            // ── ÍNDICE hash→offset (escrito em paralelo, ao lado do export) ──
+            var indexPath = GcIndexPaths.IndexPathFor(outputFile);
+            using var indexWriter = new IndexWriter(indexPath);
+            long fileOffset = 0;
+
             long count = 0;
 
             _logger.Debug("Scanning all keys with native iterator...");
@@ -54,9 +63,13 @@ namespace NineChronicles.Snapshot.GcPipeline
                 {
                     var value = stateKeyValueStore.Get(key);
 
+                    indexWriter.Push(keyBytes, fileOffset);
+
                     writer.Write(keyBytes);
                     writer.Write(value.Length);
                     writer.Write(value);
+
+                    fileOffset += 32 + 4 + value.Length;
 
                     count++;
 
@@ -68,6 +81,10 @@ namespace NineChronicles.Snapshot.GcPipeline
             }
 
             writer.Flush();
+            long indexEntries = indexWriter.Finish();
+
+            _logger.Debug("Index complete: {Count:N0} entries -> {File}",
+                          indexEntries, Path.GetFileName(indexPath));
 
             result.TotalEntries = count;
             result.FileSizeGB = new FileInfo(outputFile).Length / 1_000_000_000.0;
