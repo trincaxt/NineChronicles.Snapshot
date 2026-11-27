@@ -160,6 +160,12 @@ namespace NineChronicles.Snapshot
 
         static void Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "test-scan-gc")
+            {
+                GcScanTests.RunTests();
+                return;
+            }
+
             CoconaLiteApp.Run<Program>(args);
         }
 
@@ -182,7 +188,9 @@ namespace NineChronicles.Snapshot
             [Option("slack-webhook-url")]
             string slackWebhookUrl = null,
             [Option("epoch-limit")]
-            int epochLimit = 0)
+            int epochLimit = 0,
+            [Option("scan-gc")]
+            bool scanGc = true)
         {
             try
             {
@@ -295,8 +303,8 @@ namespace NineChronicles.Snapshot
                 {
                     _logger.Information("LIVE SNAPSHOT MODE ENABLED");
 
-                    var homeDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-                    _liveCheckpointPath = Path.Combine(homeDir, $"9c-live-checkpoint-{Guid.NewGuid():N}");
+                    var storeParent = Path.GetDirectoryName(Path.GetFullPath(originalStorePath)) ?? originalStorePath;
+                    _liveCheckpointPath = Path.Combine(storeParent, $".9c-live-checkpoint-{Guid.NewGuid():N}");
 
                     if (epochLimit > 0)
                     {
@@ -473,10 +481,19 @@ namespace NineChronicles.Snapshot
                     _store.Dispose();
 
                     // Use GC Pipeline instead of CopyStates!
-                    // Use storePath as tempDir (has enough space, ~200GB needed for export)
-                    var gcTempDir = Path.Combine(storePath, ".gc-temp");
-                    var gcPipeline = new GcPipeline.GcPipeline(_logger);
-                    var gcResult = gcPipeline.RunGcPipeline(stateHashes, statesPath, newStatesPath, gcTempDir);
+                    NineChronicles.Snapshot.GcPipeline.GcResult gcResult;
+                    if (scanGc)
+                    {
+                        _logger.Information("⚡ Executando 3-Scan Direct GC (sem export.bin, grafo CSR em RAM)...");
+                        var scanPipeline = new GcPipeline.GcScanPipeline(_logger);
+                        gcResult = scanPipeline.RunScanGc(stateHashes, statesPath, newStatesPath);
+                    }
+                    else
+                    {
+                        var gcTempDir = Path.Combine(storePath, ".gc-temp");
+                        var gcPipeline = new GcPipeline.GcPipeline(_logger);
+                        gcResult = gcPipeline.RunGcPipeline(stateHashes, statesPath, newStatesPath, gcTempDir);
+                    }
 
                     if (!gcResult.Success)
                     {
