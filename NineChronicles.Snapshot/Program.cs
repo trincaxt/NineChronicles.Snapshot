@@ -11,8 +11,6 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Threading.Channels;
-using System.Threading.Tasks;
 using Bencodex.Types;
 using Cocona;
 using Libplanet.Action;
@@ -533,9 +531,19 @@ namespace NineChronicles.Snapshot
                         // GC Pipeline succeeded!
                         _copyStatesTime = gcResult.TotalMinutes;
                         _logger.Information($"Snapshot-{snapshotType.ToString()} ✅ GC Pipeline Done. Time Taken: {_copyStatesTime:F1} min");
-                        _logger.Information($"   📊 Phase 1 (Export):  {gcResult.Phase1Minutes:F1} min");
-                        _logger.Information($"   📊 Phase 2 (BFS):     {gcResult.Phase2Minutes:F1} min");
-                        _logger.Information($"   📊 Phase 3 (Write):   {gcResult.Phase3Minutes:F1} min");
+                        if (scanGc)
+                        {
+                            _logger.Information($"   📊 Phase 1 (Keys):    {gcResult.Phase1Minutes:F1} min");
+                            _logger.Information($"   📊 Phase 2 (Graph):   {gcResult.Phase2Minutes:F1} min");
+                            _logger.Information($"   📊 BFS (RAM):         {gcResult.BfsSeconds:F1} s");
+                            _logger.Information($"   📊 Phase 3 (Write):   {gcResult.Phase3Minutes:F1} min");
+                        }
+                        else
+                        {
+                            _logger.Information($"   📊 Phase 1 (Export):  {gcResult.Phase1Minutes:F1} min");
+                            _logger.Information($"   📊 Phase 2 (BFS):     {gcResult.Phase2Minutes:F1} min");
+                            _logger.Information($"   📊 Phase 3 (Write):   {gcResult.Phase3Minutes:F1} min");
+                        }
                         _logger.Information($"   💾 Nodes: {gcResult.TotalNodes:N0} → {gcResult.LiveNodes:N0} ({gcResult.DeletedNodes * 100.0 / gcResult.TotalNodes:F1}% garbage removed)");
                     }
                 }
@@ -869,7 +877,14 @@ namespace NineChronicles.Snapshot
 
             try
             {
-                using FileStream destStream = File.Create(destPath);
+                using FileStream destStream = new FileStream(
+                    destPath,
+                    FileMode.Create,
+                    FileAccess.Write,
+                    FileShare.None,
+                    1 << 20,
+                    FileOptions.SequentialScan);
+
                 if (_archiveType == ArchiveType.TarZstd)
                 {
                     // True streaming: TarWriter -> CompressionStream -> FileStream
@@ -877,29 +892,36 @@ namespace NineChronicles.Snapshot
                     using var zstdStream = new CompressionStream(destStream, _compressionLevel);
                     using var tarWriter = new TarWriter(zstdStream, TarEntryFormat.Pax, leaveOpen: true);
 
-                    ParallelArchiveWrite(
-                        archiveEntries,
-                        srcDirPath,
-                        (entry, data) =>
-                        {
-                            using var ms = new MemoryStream(data, writable: false);
-                            tarWriter.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, entry) { DataStream = ms });
-                        });
+                    foreach (string entry in archiveEntries)
+                    {
+                        string fullPath = Path.Combine(srcDirPath, entry);
+                        using var src = OpenSequentialRead(fullPath);
+                        tarWriter.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, entry) { DataStream = src });
+                    }
                 }
                 else if (_archiveType == ArchiveType.Zip)
                 {
                     using ZipArchive zipArchive = new ZipArchive(destStream, ZipArchiveMode.Create);
+                    byte[] buffer = new byte[1 << 20];
 
-                    ParallelArchiveWrite(
-                        archiveEntries,
-                        srcDirPath,
-                        (entry, data) =>
+                    foreach (string entry in archiveEntries)
+                    {
+                        string fullPath = Path.Combine(srcDirPath, entry);
+                        var zipEntry = zipArchive.CreateEntry(entry, (CompressionLevel)_compressionLevel);
+                        using var zipStream = zipEntry.Open();
+                        using var src = OpenSequentialRead(fullPath);
+
+                        int read;
+                        while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
                         {
-                            var zipEntry = zipArchive.CreateEntry(entry, (CompressionLevel)_compressionLevel);
-                            using var zipStream = zipEntry.Open();
-                            zipStream.Write(data, 0, data.Length);
-                        });
+                            zipStream.Write(buffer, 0, read);
+                        }
+                    }
                 }
+            }
+            catch (OutOfMemoryException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -908,38 +930,14 @@ namespace NineChronicles.Snapshot
             }
         }
 
-        private void ParallelArchiveWrite(string[] entries, string srcDirPath, Action<string, byte[]> writeEntry)
-        {
-            int channelCapacity = Math.Max(2, _parallelism * 2);
-            var channel = Channel.CreateBounded<(string entry, byte[] data)>(
-                new BoundedChannelOptions(channelCapacity)
-                {
-                    FullMode = BoundedChannelFullMode.Wait,
-                    SingleWriter = false,
-                    SingleReader = true,
-                });
-
-            var producer = Task.Run(async () =>
-            {
-                await Parallel.ForEachAsync(
-                    entries,
-                    new ParallelOptions { MaxDegreeOfParallelism = _parallelism },
-                    async (entry, ct) =>
-                    {
-                        var fullPath = Path.Combine(srcDirPath, entry);
-                        var data = await File.ReadAllBytesAsync(fullPath, ct);
-                        await channel.Writer.WriteAsync((entry, data), ct);
-                    });
-                channel.Writer.Complete();
-            });
-
-            foreach (var item in channel.Reader.ReadAllAsync().ToBlockingEnumerable())
-            {
-                writeEntry(item.entry, item.data);
-            }
-
-            producer.GetAwaiter().GetResult();
-        }
+        private static FileStream OpenSequentialRead(string path) =>
+            new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                1 << 20,
+                FileOptions.SequentialScan);
 
         private string[] ArchivePaths(
             string dirPath,

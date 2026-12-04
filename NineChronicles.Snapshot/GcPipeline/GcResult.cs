@@ -11,6 +11,7 @@ namespace NineChronicles.Snapshot.GcPipeline
         public long DeletedNodes { get; set; }
         public double Phase1Minutes { get; set; }
         public double Phase2Minutes { get; set; }
+        public double BfsSeconds { get; set; }
         public double Phase3Minutes { get; set; }
         public double TotalMinutes { get; set; }
         public string ErrorMessage { get; set; }
